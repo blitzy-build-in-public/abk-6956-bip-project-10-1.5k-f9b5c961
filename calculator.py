@@ -1,0 +1,2 @@
+import sys,re;sys.stdin.reconfigure(errors="replace")
+exec("for l in sys.stdin:\n l=l.strip()\n if not l: continue\n r,m='error: invalid expression',sys.stderr\n if re.fullmatch(r'[0-9.+\\-*/%()\\s]+',l):\n  try:\n   v=eval(l,{'__builtins__':{}})\n   if type(v) in (int,float): r,m=repr(v),sys.stdout\n  except ZeroDivisionError: r='error: division by zero'\n  except Exception: pass\n print(r,file=m,flush=True)\n")
