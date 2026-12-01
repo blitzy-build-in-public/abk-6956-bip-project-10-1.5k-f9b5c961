@@ -151,3 +151,28 @@ Python 3.9 floor; pytest 9.x requires Python 3.10 or newer. A newer 9.x that is 
 installed runs the same suite unchanged, because the suite uses only
 `pytest.mark.parametrize` and plain assertions. This README is where the pin lives
 because the repository deliberately has no dependency manifest.
+
+**The pinned release has a known temporary-directory advisory.** `pytest==8.4.2` is
+affected by CVE-2025-71176 (also GHSA-6w46-j5rx-g56g and PYSEC-2026-1845): pytest
+creates its temporary root in a predictable `pytest-of-<user>` directory, so another
+local user on the same machine can interfere with it (CWE-379, CVSS 3.1 base score
+6.8), which is a local denial of service and, where that directory is shared, a
+possible privilege gain. The first release carrying the fix is 9.0.3, and every pytest
+9.x release requires Python 3.10 or newer, so no fixed release can be installed on this
+project's Python 3.9 floor and the pin above stays at 8.4.2.
+
+Only a test run that uses pytest's temporary-directory fixtures — `tmp_path`,
+`tmp_path_factory`, `tmpdir` or `tmpdir_factory` — creates that directory. This suite
+uses none of them: every behavioural test drives `calculator.py` as a subprocess and the
+two tests that read the file open nothing else, so running it creates no temporary
+directory at all. For any test run that does use them, give pytest a private temporary
+root that no other user can reach:
+
+```console
+PYTEST_DEBUG_TEMPROOT=$(mktemp -d) python3 -m pytest -q
+```
+
+`python3 -m pytest -q --basetemp=<dir>` relocates the temporary root the same way, at
+the price of clearing `<dir>` before every run. On Python 3.10 or newer,
+`python3 -m pip install "pytest>=9.0.3"` removes the exposure outright; the program
+itself still runs on 3.9.
