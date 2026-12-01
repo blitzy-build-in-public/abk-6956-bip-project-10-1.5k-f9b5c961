@@ -87,8 +87,14 @@ def test_criterion_1_entry_point_arithmetic():
 
 
 def test_criterion_2_size_cap():
-    text = (ROOT / "calculator.py").read_text(encoding="utf-8")
-    count = sum(1 for line in text.splitlines() if line.strip())
+    # The criterion's grep splits on LF and treats a line as blank only when
+    # every byte is POSIX whitespace, so the guard reads bytes and does
+    # exactly that.
+    count = sum(
+        1
+        for line in (ROOT / "calculator.py").read_bytes().split(b"\n")
+        if line.strip(b" \t\r\v\f")
+    )
     assert count <= 2, f"calculator.py holds {count} non-blank lines; the cap is 2"
 
 
@@ -166,7 +172,6 @@ def test_ordering_interleaved():
     )
     assert result.stdout == "2\nerror: invalid expression\n4\n"
     assert result.returncode == 0
-
 
 
 def test_empty_tuple_result_rejected():
@@ -311,9 +316,10 @@ def test_non_utf8_byte_rejected():
 
 
 def test_call_of_non_callable_rejected():
-    # CPython 3.12 emits a SyntaxWarning for the call of an int literal on stderr ahead
-    # of the calculator's own line, while older interpreters emit nothing there, so the
-    # exact stderr cannot be asserted: only the last line is stable across versions.
+    # CPython emits a SyntaxWarning for the call of an int literal on stderr,
+    # ahead of the calculator's own line, on every interpreter measured here
+    # (3.11.18, 3.13 and 3.14), so only the last line of stderr is stable
+    # enough to assert.
     result = run("2(3)\n")
     assert result.returncode == 0
     assert result.stdout == ""
