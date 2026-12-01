@@ -1,0 +1,321 @@
+"""Proves calculator.py's stream behaviour by running it as a separate process.
+
+Every behavioural assertion below compares the captured stdout, stderr and return code
+of ``python3 calculator.py`` against a literal expected value, so a regression cannot
+pass by being close and no test reimplements the filter's logic.
+"""
+
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def run(text):
+    """Run the shipped filter over ``text`` and return the completed process."""
+    return subprocess.run(
+        [sys.executable, "calculator.py"],
+        input=text,
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=ROOT,
+    )
+
+
+def run_bytes(data):
+    """Run the shipped filter over undecodable bytes, capturing raw byte streams."""
+    return subprocess.run(
+        [sys.executable, "calculator.py"],
+        input=data,
+        capture_output=True,
+        check=False,
+        cwd=ROOT,
+    )
+
+
+STATES = [
+    pytest.param("2 + 3 * 4\n", "14\n", "", id="arithmetic-precedence"),
+    pytest.param("(1+2)*3\n", "9\n", "", id="parenthesised-group"),
+    pytest.param("7 / 2\n", "3.5\n", "", id="true-division"),
+    pytest.param("2 ** 10\n", "1024\n", "", id="exponentiation"),
+    pytest.param("10 % 3\n", "1\n", "", id="modulo"),
+    pytest.param("-4 + 1\n", "-3\n", "", id="unary-minus"),
+    pytest.param("1 / 0\n", "", "error: division by zero\n", id="divide-by-zero"),
+    pytest.param(
+        "1.0 / 0\n",
+        "",
+        "error: division by zero\n",
+        id="float-divide-by-zero",
+    ),
+    pytest.param(
+        "1 / (2 - 2)\n",
+        "",
+        "error: division by zero\n",
+        id="divide-by-zero-expression",
+    ),
+    pytest.param("1 % 0\n", "", "error: division by zero\n", id="modulo-by-zero"),
+    pytest.param("2 +\n", "", "error: invalid expression\n", id="missing-operand"),
+    pytest.param("5 5\n", "", "error: invalid expression\n", id="two-literals"),
+    pytest.param(
+        '__import__("os").system("id")\n',
+        "",
+        "error: invalid expression\n",
+        id="injection-attempt",
+    ),
+    pytest.param("\n", "", "", id="empty-line"),
+    pytest.param(" \n", "", "", id="whitespace-only-line"),
+]
+
+
+@pytest.mark.parametrize("payload,expected_stdout,expected_stderr", STATES)
+def test_states(payload, expected_stdout, expected_stderr):
+    result = run(payload)
+    assert result.stdout == expected_stdout
+    assert result.stderr == expected_stderr
+    assert result.returncode == 0
+
+
+def test_criterion_1_entry_point_arithmetic():
+    result = run("2 + 3 * 4\n(1+2)*3\n7 / 2\n")
+    assert result.stdout == "14\n9\n3.5\n"
+    assert result.stderr == ""
+    assert result.returncode == 0
+
+
+def test_criterion_2_size_cap():
+    text = (ROOT / "calculator.py").read_text(encoding="utf-8")
+    count = sum(1 for line in text.splitlines() if line.strip())
+    assert count <= 2, f"calculator.py holds {count} non-blank lines; the cap is 2"
+
+
+def test_criterion_2_single_implementation_file():
+    # Hidden directories are tooling, not repository content: the .venv of each
+    # clone, whose site-packages holds thousands of .py files, and .git. __pycache__
+    # holds bytecode of files already inventoried, and tests/ holds this suite. Only
+    # the visible tree is the implementation.
+    modules = []
+    for path in ROOT.rglob("*.py"):
+        parts = path.relative_to(ROOT).parts
+        if any(part.startswith(".") for part in parts):
+            continue
+        if "__pycache__" in parts or "tests" in parts:
+            continue
+        modules.append(path.relative_to(ROOT))
+    assert sorted(modules) == [Path("calculator.py")]
+
+
+def test_criterion_3_injection_rejected():
+    result = run('__import__("os").system("id")\n2+2\n')
+    assert result.stdout == "4\n"
+    assert result.stderr == "error: invalid expression\n"
+    assert result.returncode == 0
+    assert "uid=" not in result.stdout + result.stderr
+    assert "gid=" not in result.stdout + result.stderr
+
+
+def test_criterion_4_division_by_zero():
+    result = run("1/0\n1.0/0\n1/(2-2)\n1%0\n")
+    assert result.stdout == ""
+    assert result.stderr == "error: division by zero\n" * 4
+    assert result.returncode == 0
+
+
+def test_criterion_5_malformed_and_blank():
+    result = run("2 +\n5 5\n\n \n")
+    assert result.stdout == ""
+    assert result.stderr == "error: invalid expression\n" * 2
+    assert result.returncode == 0
+
+
+def test_criterion_6_empty_input():
+    result = run("")
+    assert result.stdout == ""
+    assert result.stderr == ""
+    assert result.returncode == 0
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param('__import__("os").system("id")\n2+2\n', id="injection"),
+        pytest.param("1/0\n1.0/0\n1/(2-2)\n1%0\n", id="division-by-zero"),
+        pytest.param("2 +\n5 5\n\n \n", id="malformed-and-blank"),
+        pytest.param("", id="empty-input"),
+    ],
+)
+def test_criterion_7_no_traceback(payload):
+    result = run(payload)
+    assert "Traceback" not in result.stderr
+
+
+def test_ordering_interleaved():
+    # capture_output cannot be combined with stderr=STDOUT, so the merged run names
+    # stdout and stderr explicitly to put both streams on one pipe.
+    result = subprocess.run(
+        [sys.executable, "calculator.py"],
+        input="1+1\nbad\n2+2\n",
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        check=False,
+        cwd=ROOT,
+    )
+    assert result.stdout == "2\nerror: invalid expression\n4\n"
+    assert result.returncode == 0
+
+
+
+def test_empty_tuple_result_rejected():
+    result = run("()\n")
+    assert result.stdout == ""
+    assert result.stderr == "error: invalid expression\n"
+    assert result.returncode == 0
+
+
+def test_nested_empty_tuple_result_rejected():
+    result = run("(()) \n")
+    assert result.stdout == ""
+    assert result.stderr == "error: invalid expression\n"
+    assert result.returncode == 0
+
+
+def test_redundant_parentheses_evaluated():
+    result = run("((1))\n")
+    assert result.stdout == "1\n"
+    assert result.stderr == ""
+    assert result.returncode == 0
+
+
+def test_complex_result_rejected():
+    result = run("(-9)**0.5\n")
+    assert result.stdout == ""
+    assert result.stderr == "error: invalid expression\n"
+    assert result.returncode == 0
+
+
+@pytest.mark.parametrize(
+    "payload,expected_stdout",
+    [
+        pytest.param(".5\n", "0.5\n", id="leading-dot"),
+        pytest.param("5.\n", "5.0\n", id="trailing-dot"),
+    ],
+)
+def test_decimal_literal_forms(payload, expected_stdout):
+    result = run(payload)
+    assert result.stdout == expected_stdout
+    assert result.stderr == ""
+    assert result.returncode == 0
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param(".\n", id="dot-only"),
+        pytest.param("*3\n", id="leading-operator"),
+        pytest.param("2**\n", id="dangling-operator"),
+        pytest.param("1..2\n", id="double-dot"),
+        pytest.param("1 2 + 3\n", id="adjacent-literals"),
+    ],
+)
+def test_grammar_illegal_lines(payload):
+    result = run(payload)
+    assert result.stdout == ""
+    assert result.stderr == "error: invalid expression\n"
+    assert result.returncode == 0
+
+
+def test_division_yields_float():
+    result = run("4/2\n")
+    assert result.stdout == "2.0\n"
+    assert result.stderr == ""
+    assert result.returncode == 0
+
+
+def test_negative_zero_preserved():
+    result = run("-0.0\n")
+    assert result.stdout == "-0.0\n"
+    assert result.stderr == ""
+    assert result.returncode == 0
+
+
+def test_zero_to_negative_power():
+    result = run("0**-1\n")
+    assert result.stdout == ""
+    assert result.stderr == "error: division by zero\n"
+    assert result.returncode == 0
+
+
+def test_float_overflow():
+    result = run("2.0**10000\n")
+    assert result.stdout == ""
+    assert result.stderr == "error: invalid expression\n"
+    assert result.returncode == 0
+
+
+def test_huge_integer_result():
+    # An interpreter with the integer-to-string conversion limit cannot format the
+    # result, so the line is reported as invalid; earlier patch releases print it whole.
+    limited = (
+        hasattr(sys, "get_int_max_str_digits") and sys.get_int_max_str_digits() != 0
+    )
+    result = run("2**20000\n")
+    assert result.returncode == 0
+    if limited:
+        assert result.stdout == ""
+        assert result.stderr == "error: invalid expression\n"
+    else:
+        assert result.stderr == ""
+        assert result.stdout.endswith("\n")
+        assert len(result.stdout.splitlines()) == 1
+        assert result.stdout.strip().isdigit()
+        assert len(result.stdout.strip()) > 4300
+
+
+def test_non_breaking_space_rejected():
+    result = run("1\u00a02\n")
+    assert result.stdout == ""
+    assert result.stderr == "error: invalid expression\n"
+    assert result.returncode == 0
+
+
+def test_crlf_and_missing_final_newline():
+    result = run("2+2\r\n3+3")
+    assert result.stdout == "4\n6\n"
+    assert result.stderr == ""
+    assert result.returncode == 0
+
+
+def test_whitespace_only_lines_ignored():
+    result = run("\t\f\n")
+    assert result.stdout == ""
+    assert result.stderr == ""
+    assert result.returncode == 0
+
+
+def test_deeply_nested_parentheses_rejected():
+    result = run("(" * 1000 + "1" + ")" * 1000 + "\n")
+    assert result.stdout == ""
+    assert result.stderr == "error: invalid expression\n"
+    assert result.returncode == 0
+
+
+def test_non_utf8_byte_rejected():
+    result = run_bytes(b"\xff\n2+2\n")
+    assert result.stdout == b"4\n"
+    assert result.stderr == b"error: invalid expression\n"
+    assert result.returncode == 0
+
+
+def test_call_of_non_callable_rejected():
+    # CPython 3.12 emits a SyntaxWarning for the call of an int literal on stderr ahead
+    # of the calculator's own line, while older interpreters emit nothing there, so the
+    # exact stderr cannot be asserted: only the last line is stable across versions.
+    result = run("2(3)\n")
+    assert result.returncode == 0
+    assert result.stdout == ""
+    assert "Traceback" not in result.stderr
+    assert result.stderr.splitlines()[-1] == "error: invalid expression"
