@@ -88,9 +88,14 @@ including empty input, as long as every write succeeds.
 Results and errors appear in input order. The filter writes only result lines and
 `error: ...` lines: for every line it processes, no prompt, banner, echo of input,
 progress text or traceback comes from it. Outside that per-line handling, a write that
-fails is the interpreter's to report: a consumer that closes the pipe before end of
-input, or an output device that accepts no more bytes, leaves a traceback on standard
-error and a non-zero exit status. A closed standard descriptor changes the streams as
+fails is the interpreter's to report. A write fails when it reaches an output device that
+accepts no more bytes, or a pipe whose reader has already exited, as happens when a
+consumer stops reading before end of input. The pipe case needs the filter still to have
+bytes to write after that reader is gone, so a stream short enough to be written in full
+into the pipe buffer before the exit is noticed completes normally: every write succeeds,
+the filter exits `0` and standard error stays empty. When a write does fail, the
+interpreter leaves a `BrokenPipeError` or `OSError` traceback on standard error and the
+filter exits with a non-zero status. A closed standard descriptor changes the streams as
 described under Known limitation.
 
 ## Known limitation
@@ -125,12 +130,17 @@ Accepted limitations of a two-line filter, not defects:
   status instead of reading nothing; with standard error closed (`2>&-`) a rejected line's
   `error: ...` message is written to standard output; with standard output closed (`1>&-`)
   results are dropped silently.
-- **A write that fails is reported by the interpreter.** A consumer that stops reading
-  before end of input, as `head -1` does, or an output device that accepts no more bytes,
-  as `> /dev/full` does, leaves the write to fail: the interpreter reports a
-  `BrokenPipeError` or `OSError` traceback on standard error and the filter exits with a
-  non-zero status. Handling it would need an `os` import or an open file for the failing
-  stream, and the program imports only `sys` and `re` and opens nothing.
+- **A write that fails is reported by the interpreter.** A write fails when it reaches an
+  output device that accepts no more bytes, as `> /dev/full` does on the first write, or a
+  pipe whose reader has already exited, as happens when a consumer such as `head -1` stops
+  reading before end of input. The pipe case needs the filter still to have bytes to write
+  after that reader is gone, so a stream short enough to be written in full into the pipe
+  buffer before the exit is noticed completes normally: every write lands in the buffer,
+  the filter exits `0` and standard error stays empty. When a write does fail, the
+  interpreter reports a `BrokenPipeError` or `OSError` traceback on standard error and the
+  filter exits with a non-zero status. Handling it would need an `os` import or an open
+  file for the failing stream, and the program imports only `sys` and `re` and opens
+  nothing.
 
 ## Running the tests
 
