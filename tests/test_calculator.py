@@ -18,6 +18,11 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
+# A filter regression that looped instead of terminating must surface as a failing
+# test rather than stall the run, so every run of the filter is bounded. 60 s is far
+# above the fraction of a second any payload in this suite takes.
+TIMEOUT = 60
+
 
 def run(text):
     """Run the shipped filter over ``text`` and return the completed process."""
@@ -29,6 +34,7 @@ def run(text):
         encoding="utf-8",
         check=False,
         cwd=ROOT,
+        timeout=TIMEOUT,
     )
 
 
@@ -40,6 +46,7 @@ def run_bytes(data):
         capture_output=True,
         check=False,
         cwd=ROOT,
+        timeout=TIMEOUT,
     )
 
 
@@ -210,6 +217,7 @@ def test_ordering_interleaved():
         encoding="utf-8",
         check=False,
         cwd=ROOT,
+        timeout=TIMEOUT,
     )
     assert result.stdout == "2\nerror: invalid expression\n4\n"
     assert result.returncode == 0
