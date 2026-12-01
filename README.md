@@ -27,13 +27,15 @@ pipelines.
 
 ## Supported operations
 
-- Binary operators `+`, `-`, `*`, `/`, `%`, and exponentiation written `**`.
+- Binary operators `+`, `-`, `*`, `/`, `%`, exponentiation written `**`, and floor
+  division `//`, which rounds toward minus infinity (`5//2` is `2`, `-7//2` is `-4`).
 - Parentheses `(` and `)` for grouping.
 - Unary `+` and `-`.
 - Integer literals (`0`, `42`) and decimal literals (`3.5`), including a leading or
   trailing dot (`.5` is `0.5`, `5.` is `5.0`) when the line is otherwise a valid
   expression.
-- Arbitrary whitespace between tokens.
+- Whitespace between tokens: spaces, tabs and form feeds. Other Unicode whitespace,
+  such as a non-breaking space, is rejected with `error: invalid expression`.
 
 A line qualifies only if every character is a digit `0-9`, a `.`, whitespace, or one of
 `+ - * / % ( )`. Any line containing a character outside that set — letters, names,
@@ -109,11 +111,13 @@ Accepted limitations of a two-line filter, not defects:
   filter's single `error: invalid expression` line:
   `<string>:1: SyntaxWarning: 'int' object is not callable; perhaps you missed a comma?`
   for the integer forms, so `2(3)+2(3)` writes that line twice. The quoted type names
-  the type of the value being called: `float` for `2.5(3)`, `tuple` for `()()`,
-  `complex` for `((-1)**0.5)(3)`, and `int` for the integer forms. The warning appears
-  on 3.11 and later. The filter still writes no byte to standard output, keeps going and
-  exits `0`. The warning cannot be turned off here: suppressing it needs the `warnings`
-  module, and the program imports only `sys` and `re`.
+  the type of the value being called: `float` for `2.5(3)`, `tuple` for `()()`, and
+  `int` for the integer forms; where the compiler folds `(-1)**0.5` to a complex
+  constant, `complex` for `((-1)**0.5)(3)`. The warning appears on Python 3.8 and
+  later, including the 3.9 and 3.10 interpreters this project supports. The filter
+  still writes no byte to standard output, keeps going and exits `0`. The warning
+  cannot be turned off here: suppressing it needs the `warnings` module, and the
+  program imports only `sys` and `re`.
 - **Closed standard descriptors change the streams.** The program takes the three standard
   streams as they are handed to it and never checks that one is open, so a closed
   descriptor becomes `None` and these effects follow: with standard input closed (`0<&-`)
