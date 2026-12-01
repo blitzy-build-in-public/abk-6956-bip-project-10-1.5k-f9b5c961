@@ -61,9 +61,12 @@ reaches the evaluator.
 Division yields a float, so `4/2` prints `2.0`, and a negatively signed zero prints as
 `-0.0`.
 
-**Standard error** carries exactly one line per rejected or failed expression, in the form
-`error: <reason>`, where `<reason>` is exactly `invalid expression` or `division by zero`
-and nothing else.
+**Standard error** carries the filter's verdict: one line per rejected or failed
+expression, in the form `error: <reason>`, where `<reason>` is exactly
+`invalid expression` or `division by zero`. That line is the only one the filter writes
+for the expression. One class of character-legal line — a call of something that is not
+a function, such as `2(3)` — can also make the interpreter write warning lines of its
+own ahead of that line, as described under Known limitation.
 
 | Expression | stderr |
 | --- | --- |
@@ -78,14 +81,19 @@ arithmetic such as `2 +` or `5 5`, a non-arithmetic result — gives
 Blank and whitespace-only lines are ignored: nothing is written to either stream for them.
 
 The exit status is `0` whenever end of input is reached, however many lines failed,
-including empty input.
+including empty input, as long as every write succeeds.
 
-Results and errors appear in input order. No prompt, banner, echo of input, progress text
-or traceback is written to any stream.
+Results and errors appear in input order. The filter writes only result lines and
+`error: ...` lines: for every line it processes, no prompt, banner, echo of input,
+progress text or traceback comes from it. Outside that per-line handling, a write that
+fails is the interpreter's to report: a consumer that closes the pipe before end of
+input, or an output device that accepts no more bytes, leaves a traceback on standard
+error and a non-zero exit status. A closed standard descriptor changes the streams as
+described under Known limitation.
 
 ## Known limitation
 
-Two accepted limitations of a two-line filter, not defects:
+Accepted limitations of a two-line filter, not defects:
 
 - **Very large integer exponentiation is computed, not rejected.** There is no size guard,
   so an input on the scale of `9**9**9` can run for a very long time or exhaust memory.
@@ -94,6 +102,31 @@ Two accepted limitations of a two-line filter, not defects:
   because the conversion raises `ValueError` inside the guarded region. On Python
   3.9.0–3.9.13 and 3.10.0–3.10.6 the full integer is printed instead, because those patch
   releases carry no conversion limit.
+- **A call of something that is not a function makes CPython warn first.** A line such as
+  `2(3)`, `2 (3)`, `(2)(3)`, `2( 3 )`, `()()` or `2.5(3)` passes the character check and
+  is handed to the evaluator, and CPython then writes a warning line of its own to
+  standard error for each such call the compiler can see in the line, ahead of the
+  filter's single `error: invalid expression` line:
+  `<string>:1: SyntaxWarning: 'int' object is not callable; perhaps you missed a comma?`
+  for the integer forms, so `2(3)+2(3)` writes that line twice. The quoted type names
+  the type of the value being called: `float` for `2.5(3)`, `tuple` for `()()`,
+  `complex` for `((-1)**0.5)(3)`, and `int` for the integer forms. The warning appears
+  on 3.11 and later. The filter still writes no byte to standard output, keeps going and
+  exits `0`. The warning cannot be turned off here: suppressing it needs the `warnings`
+  module, and the program imports only `sys` and `re`.
+- **Closed standard descriptors change the streams.** The program takes the three standard
+  streams as they are handed to it and never checks that one is open, so a closed
+  descriptor becomes `None` and these effects follow: with standard input closed (`0<&-`)
+  the program stops at start-up with an `AttributeError` traceback and a non-zero exit
+  status instead of reading nothing; with standard error closed (`2>&-`) a rejected line's
+  `error: ...` message is written to standard output; with standard output closed (`1>&-`)
+  results are dropped silently.
+- **A write that fails is reported by the interpreter.** A consumer that stops reading
+  before end of input, as `head -1` does, or an output device that accepts no more bytes,
+  as `> /dev/full` does, leaves the write to fail: the interpreter reports a
+  `BrokenPipeError` or `OSError` traceback on standard error and the filter exits with a
+  non-zero status. Handling it would need an `os` import or an open file for the failing
+  stream, and the program imports only `sys` and `re` and opens nothing.
 
 ## Running the tests
 
@@ -103,7 +136,7 @@ From the repository root:
 python3 -m pytest -q
 ```
 
-The project's single test-time dependency is `pytest==8.4.2`:
+The project's single test-time dependency, from PyPI, is `pytest==8.4.2`:
 
 ```console
 python3 -m pip install pytest==8.4.2
