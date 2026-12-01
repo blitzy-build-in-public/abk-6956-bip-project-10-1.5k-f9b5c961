@@ -21,6 +21,7 @@ def run(text):
         input=text,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
         cwd=ROOT,
     )
@@ -44,6 +45,7 @@ STATES = [
     pytest.param("2 ** 10\n", "1024\n", "", id="exponentiation"),
     pytest.param("10 % 3\n", "1\n", "", id="modulo"),
     pytest.param("-4 + 1\n", "-3\n", "", id="unary-minus"),
+    pytest.param("+3 + -2\n", "1\n", "", id="unary-plus"),
     pytest.param("1 / 0\n", "", "error: division by zero\n", id="divide-by-zero"),
     pytest.param(
         "1.0 / 0\n",
@@ -99,18 +101,33 @@ def test_criterion_2_size_cap():
 
 
 def test_criterion_2_single_implementation_file():
-    # Hidden directories are tooling, not repository content: the .venv of each
-    # clone, whose site-packages holds thousands of .py files, and .git. __pycache__
-    # holds bytecode of files already inventoried, and tests/ holds this suite. Only
-    # the visible tree is the implementation.
-    modules = []
-    for path in ROOT.rglob("*.py"):
-        parts = path.relative_to(ROOT).parts
-        if any(part.startswith(".") for part in parts):
-            continue
-        if "__pycache__" in parts or "tests" in parts:
-            continue
-        modules.append(path.relative_to(ROOT))
+    # The inventory is repository content, not the working tree: git's index names
+    # what the repository holds, so an untracked .py (a clone's .venv, a cache, a
+    # harness artefact) cannot fail this test for an unrelated reason, and a second
+    # implementation cannot hide in a hidden directory. tests/ holds this suite, which
+    # is not implementation code. A checkout with no git index - an exported tree - is
+    # inventoried from its visible files instead, with hidden directories and bytecode
+    # caches skipped.
+    try:
+        tracked = subprocess.run(
+            ["git", "ls-files", "-z", "--", "*.py"],
+            capture_output=True,
+            check=False,
+            cwd=ROOT,
+        )
+    except OSError:
+        tracked = None
+    if tracked is not None and tracked.returncode == 0:
+        names = tracked.stdout.decode("utf-8", "surrogateescape").split("\0")
+        modules = [Path(name) for name in names if name]
+    else:
+        modules = [
+            path.relative_to(ROOT)
+            for path in ROOT.rglob("*.py")
+            if not any(part.startswith(".") for part in path.relative_to(ROOT).parts)
+            and "__pycache__" not in path.relative_to(ROOT).parts
+        ]
+    modules = [module for module in modules if "tests" not in module.parts]
     assert sorted(modules) == [Path("calculator.py")]
 
 
@@ -121,6 +138,24 @@ def test_criterion_3_injection_rejected():
     assert result.returncode == 0
     assert "uid=" not in result.stdout + result.stderr
     assert "gid=" not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param("1 if 2 else 3\n", id="conditional-expression"),
+        pytest.param("[2+3][0]\n", id="subscript-expression"),
+    ],
+)
+def test_out_of_allowlist_line_never_evaluated(payload):
+    # Both payloads carry characters outside the allowlist and would print a result
+    # if a line were evaluated before it was checked, so this case fails when the
+    # allowlist gate is removed rather than when the evaluator happens to reject the
+    # same text as the gate does.
+    result = run(payload)
+    assert result.stdout == ""
+    assert result.stderr == "error: invalid expression\n"
+    assert result.returncode == 0
 
 
 def test_criterion_4_division_by_zero():
@@ -167,6 +202,7 @@ def test_ordering_interleaved():
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
+        encoding="utf-8",
         check=False,
         cwd=ROOT,
     )
@@ -316,12 +352,17 @@ def test_non_utf8_byte_rejected():
 
 
 def test_call_of_non_callable_rejected():
-    # CPython emits a SyntaxWarning for the call of an int literal on stderr,
-    # ahead of the calculator's own line, on every interpreter measured here
-    # (3.11.18, 3.13 and 3.14), so only the last line of stderr is stable
-    # enough to assert.
+    # CPython's compiler emits a SyntaxWarning for the call of an int literal on
+    # stderr, ahead of the calculator's own line, on every interpreter measured here
+    # (3.11.18, 3.13 and 3.14), and no line at all where it does not, so the warning
+    # is filtered out and the remaining stderr must be exactly one error line.
     result = run("2(3)\n")
     assert result.returncode == 0
     assert result.stdout == ""
     assert "Traceback" not in result.stderr
-    assert result.stderr.splitlines()[-1] == "error: invalid expression"
+    lines = [
+        line
+        for line in result.stderr.splitlines()
+        if not line.startswith("<string>:1: SyntaxWarning:")
+    ]
+    assert lines == ["error: invalid expression"]
