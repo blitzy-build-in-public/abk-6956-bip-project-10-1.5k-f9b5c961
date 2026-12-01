@@ -1,8 +1,13 @@
 """Proves calculator.py's stream behaviour by running it as a separate process.
 
-Every behavioural assertion below compares the captured stdout, stderr and return code
-of ``python3 calculator.py`` against a literal expected value, so a regression cannot
-pass by being close and no test reimplements the filter's logic.
+Behavioural assertions compare the captured stdout, stderr and return code of
+``calculator.py``, run under ``sys.executable``, against literal expected values, so a
+regression cannot pass by being close and no test reimplements the filter's logic. Where
+the contract is not a fixed byte string, the assertion states the property it fixes
+instead: criterion 7's traceback probe, the unlimited branch of the huge-integer case,
+and the non-callable case's comparison after the interpreter's own SyntaxWarning is
+dropped. The ordering case merges both streams onto one pipe, so one literal covers them
+together.
 """
 
 import subprocess
@@ -102,8 +107,8 @@ def test_criterion_2_size_cap():
 
 def test_criterion_2_single_implementation_file():
     # The inventory is repository content, not the working tree: git's index names
-    # what the repository holds, so an untracked .py (a clone's .venv, a cache, a
-    # harness artefact) cannot fail this test for an unrelated reason, and a second
+    # what the repository holds, so an untracked .py such as a local virtualenv's or a
+    # bytecode cache's cannot fail this test for an unrelated reason, and a second
     # implementation cannot hide in a hidden directory. tests/ holds this suite, which
     # is not implementation code. A checkout with no git index - an exported tree - is
     # inventoried from its visible files instead, with hidden directories and bytecode
